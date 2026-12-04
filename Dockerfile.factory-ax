@@ -1,0 +1,81 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runtime image for running the Overseer `factory daemon` inside an Agent
+# Substrate / AX sandbox via `ax-factory-runner` (PID 1).
+#
+# Pre-build static linux/amd64 binaries via `make build-linux build-factory`
+# (or override `--build-arg RUNNER_BIN=... --build-arg FACTORY_BIN=...`).
+# Override `--build-arg BASE_IMAGE=golang:1.27-bookworm` to include the Go
+# toolchain inside the sandbox.
+
+ARG BASE_IMAGE=debian:bookworm-20260713
+ARG NODE_IMAGE=node:22-bookworm-slim
+ARG GEMINI_CLI_VERSION=latest
+ARG RUNNER_BIN=bin/ax-factory-runner
+ARG FACTORY_BIN=bin/factory
+
+FROM ${NODE_IMAGE} AS node-tools
+ARG GEMINI_CLI_VERSION=latest
+RUN npm install -g --no-audit --no-fund "@google/gemini-cli@${GEMINI_CLI_VERSION}" && \
+    npm cache clean --force && \
+    gemini --version
+
+FROM ${BASE_IMAGE} AS runtime
+ARG RUNNER_BIN=bin/ax-factory-runner
+ARG FACTORY_BIN=bin/factory
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    ca-certificates \
+    curl \
+    git \
+    jq \
+    libatomic1 \
+    openssh-client \
+    procps \
+    python3 \
+    ripgrep \
+    tini \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Node.js 22 runtime and globally-installed @google/gemini-cli from node-tools.
+COPY --from=node-tools /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-tools /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sfn ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -sfn ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+    ln -sfn ../lib/node_modules/@google/gemini-cli/bundle/gemini.js /usr/local/bin/gemini && \
+    node --version && gemini --version
+
+# Ensure UID/GID 1000 exists for AX runner privilege dropping.
+RUN (getent group 1000 >/dev/null || groupadd -g 1000 agent) && \
+    (id -u 1000 >/dev/null 2>&1 || useradd -u 1000 -g 1000 -d /workspace -s /bin/bash agent)
+
+# AX mounts durable workspace storage at /workspace while factory expects /workspaces.
+RUN mkdir -p /workspace && \
+    chown 1000:1000 /workspace && \
+    ln -sfn /workspace /workspaces
+
+COPY ${RUNNER_BIN} /usr/local/bin/ax-factory-runner
+COPY ${FACTORY_BIN} /usr/local/bin/factory
+RUN chmod +x /usr/local/bin/ax-factory-runner /usr/local/bin/factory
+
+ENV HOME=/workspaces/.home \
+    GOCACHE=/workspaces/.cache/go-build \
+    GOMODCACHE=/workspaces/.cache/mod \
+    TMPDIR=/workspaces/.tmp
+
+WORKDIR /workspace
+
+ENTRYPOINT ["/usr/local/bin/ax-factory-runner"]

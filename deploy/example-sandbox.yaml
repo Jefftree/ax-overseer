@@ -1,0 +1,59 @@
+apiVersion: agents.x-k8s.io/v1alpha1
+kind: Sandbox
+metadata:
+  name: fix-demo-1
+  namespace: ax-overseer-proto
+  labels:
+    factory.gemini.google.com/launcher: factory
+    factory.gemini.google.com/repo: demo
+    factory.gemini.google.com/issue: "1"
+    sandbox: fix-demo-1
+  annotations:
+    title: "Example overseer sandbox backed by AX"
+    # Optional AX overrides:
+    # ax.google.com/atespace: default
+    # ax.google.com/workspace: demo-prewarmed
+    # ax.google.com/gateway: default-egress
+    # ax.google.com/image: ghcr.io/example/ax-factory-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000
+spec:
+  replicas: 1
+  podTemplate:
+    metadata:
+      labels:
+        sandbox: fix-demo-1
+    spec:
+      containers:
+        - name: sandbox
+          image: ghcr.io/example/factory-golang:latest
+          command:
+            - sh
+            - -c
+            - "if command -v tini >/dev/null 2>&1; then exec tini -- factory daemon; fi; exec factory daemon"
+          env:
+            - name: HOME
+              value: /workspaces/.home
+            - name: GOCACHE
+              value: /workspaces/.cache/go-build
+            - name: GOMODCACHE
+              value: /workspaces/.cache/mod
+            - name: TMPDIR
+              value: /workspaces/.tmp
+          resources:
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              cpu: 4000m
+              memory: 6Gi
+          volumeMounts:
+            - name: workspaces-pvc
+              mountPath: /workspaces
+  volumeClaimTemplates:
+    - metadata:
+        name: workspaces-pvc
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 10Gi
